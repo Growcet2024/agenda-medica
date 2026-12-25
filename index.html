@@ -803,6 +803,8 @@
     <div class="action-list">
       <button class="action-btn primary" id="btnExportar">Exportar backup</button>
       <button class="action-btn" id="btnImportar">Importar backup</button>
+      <button class="action-btn" id="btnCopiarLista">Copiar lista fixa</button>
+      <button class="action-btn" id="btnBaixarLista">Baixar lista TXT</button>
       <input type="file" id="fImportarArquivo" accept="application/json" style="display:none;">
     </div>
     <div class="sheet-actions" style="margin-top:16px;">
@@ -890,9 +892,21 @@
 <div class="toast" id="toast"></div>
 
 <script>
+  /* ---------- LISTA FIXA INCORPORADA AO APLICATIVO ---------- */
+  // Para atualizar os dados fixos, substitua o objeto abaixo pelo código
+  // gerado pelos botões "Copiar lista" ou "Baixar TXT".
+  // Deixe os campos vazios para manter o funcionamento normal do aplicativo.
+
+
+  // COLE AQUI A LISTA
+
+
+
+  // FIM DALISTA.
+
   /* ---------- IndexedDB ---------- */
   const DB_NAME = 'compromissosDB';
-  const DB_VERSION = 3;
+  const DB_VERSION = 4;
   let dbInstance = null;
 
   function openDB(){
@@ -908,6 +922,9 @@
         }
         if(!db.objectStoreNames.contains('familiares')){
           db.createObjectStore('familiares', { keyPath: 'id' });
+        }
+        if(!db.objectStoreNames.contains('controle')){
+          db.createObjectStore('controle', { keyPath: 'id' });
         }
       };
       req.onsuccess = (e) => resolve(e.target.result);
@@ -949,6 +966,78 @@
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });
+  }
+
+  // Aplica a Lista Fixa uma única vez por versão, em uma transação única.
+  // Assim, os três grupos são atualizados juntos e não ficam parcialmente restaurados.
+  async function aplicarListaFixa(){
+    if(!LISTA_FIXA || !LISTA_FIXA.versao) return;
+    if(!Array.isArray(LISTA_FIXA.compromissos) || !Array.isArray(LISTA_FIXA.familiares)){
+      throw new Error('Estrutura da Lista Fixa inválida.');
+    }
+
+    const controleAtual = await dbGet('controle', 'lista-fixa');
+    if(controleAtual && controleAtual.versao === LISTA_FIXA.versao) return;
+
+    await new Promise((resolve, reject) => {
+      const tx = dbInstance.transaction(['compromissos', 'perfil', 'familiares', 'controle'], 'readwrite');
+      const compromissosStore = tx.objectStore('compromissos');
+      const perfilStore = tx.objectStore('perfil');
+      const familiaresStore = tx.objectStore('familiares');
+      const controleStore = tx.objectStore('controle');
+
+      compromissosStore.clear();
+      perfilStore.clear();
+      familiaresStore.clear();
+
+      LISTA_FIXA.compromissos.forEach(item => compromissosStore.put(item));
+      if(LISTA_FIXA.perfil) perfilStore.put(LISTA_FIXA.perfil);
+      LISTA_FIXA.familiares.forEach(familiar => familiaresStore.put(familiar));
+      controleStore.put({ id: 'lista-fixa', versao: LISTA_FIXA.versao });
+
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error || new Error('Falha ao aplicar a Lista Fixa.'));
+      tx.onabort = () => reject(tx.error || new Error('Restauração cancelada.'));
+    });
+  }
+
+  function criarCodigoListaFixa(){
+    const agora = new Date();
+    const dataHora = agora.toLocaleString('pt-BR');
+    const versao = agora.getTime().toString();
+    const dados = {
+      versao,
+      compromissos: items,
+      perfil,
+      familiares
+    };
+    return `// Lista copiada em ${dataHora}\nconst LISTA_FIXA = ${JSON.stringify(dados, null, 2)};`;
+  }
+
+  async function copiarTexto(texto){
+    if(navigator.clipboard && navigator.clipboard.writeText){
+      await navigator.clipboard.writeText(texto);
+      return;
+    }
+    const area = document.createElement('textarea');
+    area.value = texto;
+    area.style.position = 'fixed';
+    area.style.opacity = '0';
+    document.body.appendChild(area);
+    area.select();
+    const copiou = document.execCommand('copy');
+    area.remove();
+    if(!copiou) throw new Error('Não foi possível copiar.');
+  }
+
+  function baixarTexto(nome, texto){
+    const blob = new Blob([texto], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = nome;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
   /* ---------- Estado ---------- */
@@ -1597,6 +1686,27 @@
     showToast('Backup exportado com sucesso.');
   });
 
+  document.getElementById('btnCopiarLista').addEventListener('click', async () => {
+    try {
+      await copiarTexto(criarCodigoListaFixa());
+      showToast('Lista copiada. Código pronto para colar no HTML.');
+    } catch(e){
+      showToast('Não foi possível copiar a lista.');
+    }
+  });
+
+  document.getElementById('btnBaixarLista').addEventListener('click', () => {
+    try {
+      const codigo = criarCodigoListaFixa();
+      const data = new Date();
+      const nome = `lista-fixa-agenda-medica-${String(data.getDate()).padStart(2, '0')}-${String(data.getMonth() + 1).padStart(2, '0')}-${data.getFullYear()}.txt`;
+      baixarTexto(nome, codigo);
+      showToast('Arquivo TXT da lista gerado.');
+    } catch(e){
+      showToast('Não foi possível gerar o arquivo TXT.');
+    }
+  });
+
   document.getElementById('btnImportar').addEventListener('click', () => {
     document.getElementById('fImportarArquivo').click();
   });
@@ -1968,6 +2078,7 @@
     fillWeekdaySelects();
     carregarLogo();
     dbInstance = await openDB();
+    await aplicarListaFixa();
     items = await dbGetAll('compromissos');
     perfil = await dbGet('perfil', 1) || null;
     familiares = await dbGetAll('familiares');
